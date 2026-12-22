@@ -14,26 +14,32 @@
 # not cherry-pick. So this script drives each distro's own package
 # manager to pull its vendor-backported fix, then verifies locally.
 #
-# It does NOT reboot the machine and does NOT touch the firewall. A
-# kernel fix is not active until reboot - the script tells you clearly
-# when that's the case; rebooting a live server is your call to make.
+# By default this ONLY detects and verifies - it installs nothing. Pass
+# --fix to also install the vendor-backported kernel update before
+# verifying. Either way, it does NOT reboot the machine and does NOT
+# touch the firewall. A kernel fix is not active until reboot - the
+# script tells you clearly when that's the case; rebooting a live
+# server is your call to make.
 #
 # Usage:
-#   sudo ./patch_cve_2026_99362.sh [--verify-only] [--help]
+#   sudo ./patch_cve_2026_99362.sh [--fix] [--help]
 #
-#   --verify-only   Skip installing anything; only report current status.
+#   (no flags)   Detect, report exposure, and verify patch status only.
+#                Installs nothing. Safe to run anytime, repeatedly.
+#   --fix        Also install the vendor-backported kernel fix via the
+#                distro's package manager before verifying.
 #
 set -uo pipefail
 
 CVE_ID="CVE-2026-99362"
 LOG="/var/log/${CVE_ID,,}-patch.log"
-VERIFY_ONLY=false
+FIX=false
 
 for arg in "${@:-}"; do
   case "$arg" in
-    --verify-only) VERIFY_ONLY=true ;;
+    --fix) FIX=true ;;
     --help|-h)
-      sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     "") ;;
@@ -185,19 +191,21 @@ verify() {
 }
 
 main() {
-  log "=== $CVE_ID (NFS2ROOT) run starting (verify_only=$VERIFY_ONLY) ==="
+  local mode="verify-only"
+  $FIX && mode="fix"
+  log "=== $CVE_ID (NFS2ROOT) run starting (mode=$mode) ==="
   detect_os
   log "Detected distro: ID=$DISTRO_ID ID_LIKE=${DISTRO_LIKE:-none} family=$FAMILY pkg_backend=$PKG_BACKEND"
   report_exposure
   log "Kernel before: $(uname -r)"
 
-  if ! $VERIFY_ONLY; then
+  if $FIX; then
     case "$FAMILY" in
       debian) patch_debian ;;
       rhel)   patch_rhel ;;
       suse)   patch_suse ;;
       arch)   patch_arch ;;
-      *) log "Unrecognized distro family ($DISTRO_ID) - no automated patch path here. Update the kernel manually via your vendor, then re-run with --verify-only." ;;
+      *) log "Unrecognized distro family ($DISTRO_ID) - no automated patch path for --fix. Update the kernel manually via your vendor." ;;
     esac
   fi
 
@@ -205,7 +213,9 @@ main() {
   local verdict=$?
 
   if [[ $verdict -eq 2 ]]; then
-    log "Next step: reboot this host at a safe maintenance window, then re-run this script with no flags to confirm PATCHED status."
+    log "Next step: reboot this host at a safe maintenance window, then re-run this script to confirm PATCHED status."
+  elif [[ $verdict -eq 1 ]] && ! $FIX; then
+    log "Not patched yet. Re-run with --fix to install the vendor kernel update, or patch manually and re-run (no flags) to verify."
   fi
 
   log "=== Run finished (exit=$verdict). Full log: $LOG ==="
